@@ -5,12 +5,6 @@ import android.content.SharedPreferences
 
 /**
  * Tracks whether the app should show the PIN screen on next foreground.
- *
- * Flow:
- *  - MainActivity.onStop()  → markBackgrounded()
- *  - MainActivity.onStart() → if isLockedOut() → post lock flag
- *  - NarrAINavHost reads shouldLock state and navigates to Pin
- *  - After successful auth  → clearLock()
  */
 class AppLockManager(context: Context) {
 
@@ -20,8 +14,8 @@ class AppLockManager(context: Context) {
     companion object {
         private const val KEY_LOCKED_OUT = "locked_out"
         private const val KEY_BG_TIME    = "backgrounded_at"
-        // 2 seconds grace — immediate lock when switching apps
-        private const val GRACE_MS       = 2_000L
+        // 0 seconds grace — lock immediately when leaving the app
+        private const val GRACE_MS       = 0L
     }
 
     fun markBackgrounded() {

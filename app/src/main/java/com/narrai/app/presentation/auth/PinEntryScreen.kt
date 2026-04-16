@@ -54,12 +54,14 @@ fun PinEntryScreen(
             navController        = navController,
             pinManager           = pinManager,
             securityManager      = securityManager,
-            context              = context
+            context              = context,
+            onSuccessDestination = onSuccessDestination
         )
     } else {
         SetupPinScreen(
-            navController = navController,
-            pinManager    = pinManager
+            navController   = navController,
+            pinManager      = pinManager,
+            securityManager = securityManager
         )
     }
 }
@@ -130,7 +132,8 @@ fun NumberPad(onKeyPress: (String) -> Unit) {
 @Composable
 fun SetupPinScreen(
     navController: NavController,
-    pinManager: PinManager
+    pinManager: PinManager,
+    securityManager: NarraiSecurityManager
 ) {
     var pin          by remember { mutableStateOf("") }
     var confirmPin   by remember { mutableStateOf("") }
@@ -174,8 +177,14 @@ fun SetupPinScreen(
                             if (confirmPin.length == 4) {
                                 if (confirmPin == pin) {
                                     pinManager.savePin(pin)
-                                    navController.navigate(Screen.Dashboard.route) {
-                                        popUpTo(Screen.Pin.route) { inclusive = true }
+                                    securityManager.setAppLockEnabled(true) // Enable app lock seamlessly
+
+                                    if (navController.previousBackStackEntry != null) {
+                                        navController.popBackStack()
+                                    } else {
+                                        navController.navigate(Screen.Dashboard.route) {
+                                            popUpTo(Screen.Pin.route) { inclusive = true }
+                                        }
                                     }
                                 } else {
                                     errorMessage = "PINs don't match. Try again."
@@ -203,13 +212,17 @@ private fun EnterPinScreen(
     navController: NavController,
     pinManager: PinManager,
     securityManager: NarraiSecurityManager,
-    context: Context
+    context: Context,
+    onSuccessDestination: String
 ) {
     var pin              by remember { mutableStateOf("") }
     var errorMessage     by remember { mutableStateOf("") }
     var showForgotDialog by remember { mutableStateOf(false) }
     val activity         = context as FragmentActivity
     val appLockManager   = remember { AppLockManager(context) }
+
+    // Fallback to weak authenticators if strong ones (like 3D face unlock/ultrasonic) aren't available on the user's phone.
+    val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
 
     // Block hardware back button to prevent users bypassing the lock screen
     BackHandler {
@@ -228,7 +241,7 @@ private fun EnterPinScreen(
             // Cold start / Fresh app launch:
             // We force a return to the Dashboard to prevent jumping into old, potentially
             // invalid states restored by Android's Auto Backup feature.
-            navController.navigate(Screen.Dashboard.route) {
+            navController.navigate(onSuccessDestination) {
                 popUpTo(Screen.Pin.route) { inclusive = true }
                 launchSingleTop = true
             }
@@ -259,9 +272,7 @@ private fun EnterPinScreen(
     LaunchedEffect(Unit) {
         delay(300)
         if (securityManager.isFingerprintEnabled() &&
-            BiometricManager.from(context)
-                .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-            BiometricManager.BIOMETRIC_SUCCESS
+            BiometricManager.from(context).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
         ) {
             launchBiometric()
         }
@@ -322,9 +333,7 @@ private fun EnterPinScreen(
             }
             Spacer(Modifier.height(12.dp))
             if (securityManager.isFingerprintEnabled() &&
-                BiometricManager.from(context)
-                    .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-                BiometricManager.BIOMETRIC_SUCCESS
+                BiometricManager.from(context).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
             ) {
                 TextButton(onClick = { launchBiometric() }) {
                     Text("Use Fingerprint Instead", fontFamily = Inter,

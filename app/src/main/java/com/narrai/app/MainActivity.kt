@@ -6,7 +6,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.navigation.compose.rememberNavController
@@ -24,8 +23,6 @@ class MainActivity : FragmentActivity() {
     private lateinit var pinManager: PinManager
     private lateinit var securityManager: NarraiSecurityManager
     private lateinit var appLockManager: AppLockManager
-
-    private val lockTrigger = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,26 +53,11 @@ class MainActivity : FragmentActivity() {
                         pinManager = pinManager,
                         appLockManager = appLockManager,
                         securityManager = securityManager,
-                        lockTrigger = lockTrigger,
                         navigationPrefs = navigationPrefs,
                         startDestination = startDestination
                     )
                 }
             }
-        }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (securityManager.isAppLockEnabled() && pinManager.hasPin()) {
-            appLockManager.markBackgrounded()
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        if (securityManager.isAppLockEnabled() && pinManager.hasPin()) {
-            lockTrigger.intValue++
         }
     }
 }

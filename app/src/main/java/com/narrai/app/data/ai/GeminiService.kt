@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
 
 class GeminiService(private val apiKey: String) {
 
-    // Reverted back to the original stable model you were using
+    // Using the stable Gemma 3 4B model as requested
     private val model = GenerativeModel(
         modelName = "gemma-3-4b-it",
         apiKey    = apiKey
@@ -75,6 +75,10 @@ class GeminiService(private val apiKey: String) {
         val lowerPrompt = userPrompt.lowercase().trim()
 
         // ── Detect intent (Upgraded with flexible Regex for Typo Tolerance) ──
+
+        // 1. Check if the user is just saying "hi" or "hello" (must be a short string)
+        val isGreeting = Regex("^(hi|hello|hey|yo|sup|greetings|good morning|good afternoon|good evening|howdy).*").containsMatchIn(lowerPrompt) && lowerPrompt.length < 30
+
         val isModification = conversationHistory.isNotEmpty() && lowerPrompt.let { p ->
             Regex("short|long|condense|expand|rewrite|casual|formal|translate|tagalog|filipino|pilipino|make it|more emotion|less|add more").containsMatchIn(p) ||
                     Regex("\\b(in|to|sa|into)\\s+[a-zA-Z]+").containsMatchIn(p)
@@ -84,16 +88,33 @@ class GeminiService(private val apiKey: String) {
             Regex("who.*(you|u)\\b|what.*(you|u|narra)\\b|about yourself|what do you do|capabilities|sino.*ka|ano.*ka").containsMatchIn(p)
         }
 
-        val isQuestion = !isModification && !isIdentityQuestion && (
+        val isQuestion = !isGreeting && !isModification && !isIdentityQuestion && (
                 lowerPrompt.endsWith("?") ||
                         Regex("^(what|how|why|who|when|where|can|could|do|is|are|tell|explain|help)").containsMatchIn(lowerPrompt)
                 )
 
+        // ── Greetings ──────────────────────────────────────────────────────────
+        // FIX: Removed antiAiRules from here so the model doesn't get confused and try to write a story.
+        if (isGreeting) {
+            val imageAck = if (hasImage) "The user attached a photo. Acknowledge it nicely and ask what they'd like to write about the picture." else "Ask them how their day was or what they want to write about."
+            return """
+                $historyBlock
+                
+                You are Narra, a friendly journaling AI. The user is just greeting you.
+                Respond warmly in 1 or 2 short sentences. $imageAck
+                
+                CRITICAL INSTRUCTION: Do NOT write a story. Do NOT write a journal entry. Just say hello.
+                
+                User: $userPrompt
+                Narra:
+            """.trimIndent()
+        }
+
         // ── Identity / self-awareness ──────────────────────────────────────────
+        // FIX: Removed antiAiRules to keep the model grounded in answering the question.
         if (isIdentityQuestion) {
             return """
                 $historyBlock
-                $antiAiRules
                 
                 You are Narra — an AI journaling companion inside a mobile app.
                 The user is asking about you. Respond casually and intimately in 3–5 sentences, like a friend talking.
@@ -104,7 +125,7 @@ class GeminiService(private val apiKey: String) {
                 CRITICAL INSTRUCTIONS:
                 - VARY YOUR WORDING: Do not repeat the exact same phrasing if you have introduced yourself before.
                 - Tolerate and ignore any typos in the user's prompt.
-                - Do NOT output markdown or headers.
+                - Do NOT output markdown, headers, or a journal entry.
                 
                 User: $userPrompt
                 Narra:
@@ -117,17 +138,18 @@ class GeminiService(private val apiKey: String) {
         }
 
         // ── General question ───────────────────────────────────────────────────
-        if (isQuestion && !hasImage) {
+        if (isQuestion) {
+            val imageAck = if (hasImage) "The user attached an image, so use the image to help answer their question if relevant." else ""
             return """
                 $historyBlock
-                $antiAiRules
                 
                 You are Narra, an emotionally intelligent journaling AI.
-                Answer the user's question directly and naturally. Keep it under 60 words.
+                Answer the user's question directly and naturally. Keep it under 60 words.$imageAck
                 
                 CRITICAL INSTRUCTIONS:
                 - VARY YOUR RESPONSE: Do not give repetitive answers to similar questions.
                 - Tolerate any spelling mistakes or typos and answer their intended meaning directly.
+                - Do NOT write a journal entry or story.
                 - Return ONLY your answer.
                 
                 User: $userPrompt
@@ -135,7 +157,7 @@ class GeminiService(private val apiKey: String) {
             """.trimIndent()
         }
 
-        // ── Diary narrative ────────────────────────────────────────────────────
+        // ── Diary narrative (Fallback) ─────────────────────────────────────────
         return buildDiaryPrompt(mood, userPrompt, hasImage, historyBlock, antiAiRules)
     }
 
@@ -202,10 +224,10 @@ class GeminiService(private val apiKey: String) {
         val imageInstruction = if (hasImage) {
             """
             IMAGE INTEGRATION (CRITICAL):
-            - The user has provided an image. You MUST seamlessly weave specific visual details from the image into the entry (exact objects, colors, lighting, setting, people).
-            - DO NOT sound like an image caption. NEVER say "In this picture," "I see," "The photo shows," or "Looking at this."
-            - Instead, interact with the environment naturally (e.g., "The warmth of the coffee cup in my hands," "The harsh neon sign reflecting on the wet pavement").
-            - The narrative MUST be heavily grounded in what is actually visible in the image, combined with what the user typed.
+            - The user provided an image. You MUST seamlessly weave specific visual details from the image into the entry (objects, colors, lighting, setting, atmosphere).
+            - DO NOT act like you are looking at a photo. NEVER use phrases like "In this picture," "I see," "The photo shows," "Looking at this," or "This image."
+            - Instead, EMBODY the perspective of the person standing in the scene. Experience the environment naturally (e.g., instead of "I see a wet street," write "The neon signs reflected off the wet pavement under my boots").
+            - The narrative MUST be heavily grounded in the actual visible details of the image, combined seamlessly with what the user typed.
             """.trimIndent()
         } else ""
 
@@ -227,8 +249,10 @@ class GeminiService(private val apiKey: String) {
             
             CRITICAL FORMATTING RULES:
             - First person only: "I", "my", "me".
-            - NEVER start with clichés like: "I felt", "I was", "Today was", "It was one of those days". Start mid-thought instead.
-            - Keep it to a tight, evocative paragraph (80–130 words).
+            - NEVER start with clichés like: "I felt", "I was", "Today was". Start mid-thought instead.
+            - DO NOT hallucinate weather (like rain), objects, or dramatic settings that the user didn't mention. Stay STRICTLY grounded in the user's provided text and image.
+            - Keep it to a tight, evocative paragraph (80–130 words). If the user provides very little context, keep the entry brief.
+            - VARY YOUR WRITING: Do not repeat the same sentence structures or themes used in previous entries.
             - Return ONLY the journal entry text. No markdown, no titles, no conversational intro/outro.
         """.trimIndent()
     }

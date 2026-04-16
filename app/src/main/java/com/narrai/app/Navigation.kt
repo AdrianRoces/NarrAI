@@ -8,6 +8,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.narrai.app.data.local.prefs.AppLockManager
 import com.narrai.app.data.local.prefs.NarraiSecurityManager
 import com.narrai.app.data.local.prefs.NavigationPrefs
@@ -46,12 +49,11 @@ fun NarrAINavHost(
     pinManager: PinManager,
     appLockManager: AppLockManager,
     securityManager: NarraiSecurityManager,
-    lockTrigger: State<Int>,
     startDestination: String,
     navigationPrefs: NavigationPrefs
 ) {
-    val trigger by lockTrigger
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     // Continuously save the current route so we always know where we were
     LaunchedEffect(currentBackStackEntry) {
@@ -76,35 +78,30 @@ fun NarrAINavHost(
         }
     }
 
-    // Handle app lock trigger
-    LaunchedEffect(trigger) {
-        if (trigger == 0) return@LaunchedEffect
-        if (appLockManager.isLockedOut()) {
-            appLockManager.clearLock()
-
-            // Backup save right before locking, just in case the listener missed it
-            val entry = navController.currentBackStackEntry
-            val template = entry?.destination?.route
-            if (template != null &&
-                template != Screen.Pin.route &&
-                template != Screen.AiChat.route &&
-                template != Screen.WorkDetail.route) {
-
-                if (template == Screen.Editor.route) {
-                    val date = entry.arguments?.getLong("date") ?: 0L
-                    val workId = entry.arguments?.getString("workId") ?: ""
-                    val actualRoute = "editor?date=$date&workId=$workId"
-                    navigationPrefs.saveLastRoute(actualRoute, workId, date)
-                } else {
-                    navigationPrefs.saveLastRoute(template)
+    // Flawless App Lock Lifecycle Tracker
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                // Lock the app the exact moment it goes to the background
+                if (securityManager.isAppLockEnabled() && pinManager.hasPin()) {
+                    appLockManager.markBackgrounded()
+                }
+            } else if (event == Lifecycle.Event.ON_START) {
+                // Check if the user needs to be intercepted upon returning
+                if (securityManager.isAppLockEnabled() && pinManager.hasPin()) {
+                    if (appLockManager.isLockedOut()) {
+                        appLockManager.clearLock()
+                        if (navController.currentDestination?.route != Screen.Pin.route) {
+                            navController.navigate(Screen.Pin.route) {
+                                launchSingleTop = true
+                            }
+                        }
+                    }
                 }
             }
-
-            // Navigate to PIN - this deeply clears the back stack so users can't hardware-back out of the lock screen
-            navController.navigate(Screen.Pin.route) {
-                popUpTo(0) { inclusive = true }
-            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     NavHost(

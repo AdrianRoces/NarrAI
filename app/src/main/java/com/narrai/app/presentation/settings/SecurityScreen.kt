@@ -33,6 +33,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.navigation.NavController
 import com.narrai.app.data.local.prefs.NarraiSecurityManager
 import com.narrai.app.data.local.prefs.PinManager
+import com.narrai.app.presentation.auth.DialogNumberPad
 import com.narrai.app.ui.theme.*
 import kotlinx.coroutines.delay
 
@@ -43,27 +44,75 @@ fun SecurityScreen(navController: NavController) {
     val securityManager = remember { NarraiSecurityManager(context) }
     val pinManager      = remember { PinManager(context) }
 
-    var appLockEnabled          by remember { mutableStateOf(securityManager.isAppLockEnabled()) }
-    var fingerprintEnabled      by remember { mutableStateOf(securityManager.isFingerprintEnabled()) }
-    var showSecurityQuestionScreen by remember { mutableStateOf(false) }
-    // PIN gate state for security question
-    var showPinGate             by remember { mutableStateOf(false) }
+    var appLockEnabled             by remember { mutableStateOf(securityManager.isAppLockEnabled()) }
+    var fingerprintEnabled         by remember { mutableStateOf(securityManager.isFingerprintEnabled()) }
 
+    // Dialog Triggers
+    var showSecurityQuestionScreen by remember { mutableStateOf(false) }
+    var showPinGateForQuestion     by remember { mutableStateOf(false) }
+    var showPinGateForDisable      by remember { mutableStateOf(false) }
+    var showPinGateForChange       by remember { mutableStateOf(false) }
+
+    var showManagePinDialog        by remember { mutableStateOf(false) }
+    var isChangingPin              by remember { mutableStateOf(false) }
+
+    val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
     val hasBiometrics = remember {
-        BiometricManager.from(context)
-            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-                BiometricManager.BIOMETRIC_SUCCESS
+        BiometricManager.from(context).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    // ── PIN gate dialog before entering security question ─────────────
-    if (showPinGate) {
+    // ── PIN gates for various secure actions ─────────────
+    if (showPinGateForQuestion) {
         PinVerificationDialog(
             pinManager = pinManager,
             onSuccess  = {
-                showPinGate              = false
+                showPinGateForQuestion = false
                 showSecurityQuestionScreen = true
             },
-            onDismiss  = { showPinGate = false }
+            onDismiss  = { showPinGateForQuestion = false }
+        )
+    }
+
+    if (showPinGateForDisable) {
+        PinVerificationDialog(
+            pinManager = pinManager,
+            onSuccess  = {
+                showPinGateForDisable = false
+                appLockEnabled = false
+                securityManager.setAppLockEnabled(false)
+                fingerprintEnabled = false
+                securityManager.setFingerprintEnabled(false)
+            },
+            onDismiss  = { showPinGateForDisable = false }
+        )
+    }
+
+    if (showPinGateForChange) {
+        PinVerificationDialog(
+            pinManager = pinManager,
+            onSuccess  = {
+                showPinGateForChange = false
+                isChangingPin = true
+                showManagePinDialog = true
+            },
+            onDismiss  = { showPinGateForChange = false }
+        )
+    }
+
+    // ── Unified PIN Setup/Change Dialog ─────────────
+    if (showManagePinDialog) {
+        ManagePinDialog(
+            pinManager = pinManager,
+            isChanging = isChangingPin,
+            onSuccess  = {
+                showManagePinDialog = false
+                if (!isChangingPin) {
+                    // It was an initial setup for the lock
+                    appLockEnabled = true
+                    securityManager.setAppLockEnabled(true)
+                }
+            },
+            onDismiss  = { showManagePinDialog = false }
         )
     }
 
@@ -137,18 +186,49 @@ fun SecurityScreen(navController: NavController) {
         SecurityToggleRow(
             icon     = Icons.Outlined.Lock,
             label    = "Diary Lock",
-            subtitle = if (appLockEnabled) "App is locked when inactive"
-            else "App stays open when inactive",
+            subtitle = if (appLockEnabled) "App is locked when inactive" else "App stays open when inactive",
             checked  = appLockEnabled,
             onCheckedChange = { enabled ->
-                appLockEnabled = enabled
-                securityManager.setAppLockEnabled(enabled)
-                if (!enabled) {
-                    fingerprintEnabled = false
-                    securityManager.setFingerprintEnabled(false)
+                if (enabled) {
+                    if (!pinManager.hasPin()) {
+                        isChangingPin = false
+                        showManagePinDialog = true
+                    } else {
+                        appLockEnabled = true
+                        securityManager.setAppLockEnabled(true)
+                    }
+                } else {
+                    if (pinManager.hasPin()) {
+                        showPinGateForDisable = true
+                    } else {
+                        appLockEnabled = false
+                        securityManager.setAppLockEnabled(false)
+                        fingerprintEnabled = false
+                        securityManager.setFingerprintEnabled(false)
+                    }
                 }
             }
         )
+
+        // Explicitly show "Set Passcode" vs "Change Passcode" for clarity
+        if (!pinManager.hasPin()) {
+            SecurityActionRow(
+                icon     = Icons.Outlined.Lock,
+                label    = "Set Passcode",
+                subtitle = "Create a 4-digit PIN",
+                onClick  = {
+                    isChangingPin = false
+                    showManagePinDialog = true
+                }
+            )
+        } else {
+            SecurityActionRow(
+                icon     = Icons.Outlined.LockReset,
+                label    = "Change Passcode",
+                subtitle = "Update your 4-digit PIN",
+                onClick  = { showPinGateForChange = true }
+            )
+        }
 
         // ── Security Question — PIN gated ─────────────────────────────
         SecurityActionRow(
@@ -159,9 +239,8 @@ fun SecurityScreen(navController: NavController) {
             else
                 "Used in case you forgot your passcode",
             onClick  = {
-                // If a PIN exists, verify it first before allowing changes
                 if (pinManager.hasPin()) {
-                    showPinGate = true
+                    showPinGateForQuestion = true
                 } else {
                     showSecurityQuestionScreen = true
                 }
@@ -214,6 +293,105 @@ fun SecurityScreen(navController: NavController) {
     }
 }
 
+// ── PIN Visuals specifically for Settings Dialogs ──────────────────────────
+@Composable
+private fun SettingsPinDots(filled: Int) {
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        repeat(4) { index ->
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(if (index < filled) PrimaryBlue else Color(0xFFD0D0D0))
+            )
+        }
+    }
+}
+
+// ── Unified PIN Setup/Change Dialog ───────────────────────────────────────
+@Composable
+private fun ManagePinDialog(
+    pinManager: PinManager,
+    isChanging: Boolean,
+    onSuccess: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newPin       by remember { mutableStateOf("") }
+    var confirmPin   by remember { mutableStateOf("") }
+    var isConfirming by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor   = Color.White,
+        shape            = RoundedCornerShape(24.dp),
+        modifier         = Modifier.widthIn(max = 320.dp),
+        title = {
+            Text(
+                text = if (isConfirming) "Confirm PIN" else if (isChanging) "Enter New PIN" else "Create a PIN",
+                fontFamily = Inter, fontWeight = FontWeight.Bold,
+                fontSize = 18.sp, color = TextDark,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isConfirming) "Enter your PIN again to confirm"
+                    else "Enter a 4-digit PIN to secure your journal",
+                    fontFamily = Inter, fontSize = 13.sp,
+                    color = TextGray, textAlign = TextAlign.Center
+                )
+                if (errorMessage.isNotEmpty()) {
+                    Text(errorMessage, fontFamily = Inter, fontSize = 13.sp,
+                        color = Color.Red, textAlign = TextAlign.Center)
+                }
+                SettingsPinDots(if (isConfirming) confirmPin.length else newPin.length)
+                DialogNumberPad { key ->
+                    errorMessage = ""
+                    if (isConfirming) {
+                        when (key) {
+                            "⌫" -> if (confirmPin.isNotEmpty()) confirmPin = confirmPin.dropLast(1)
+                            else -> if (confirmPin.length < 4) {
+                                confirmPin += key
+                                if (confirmPin.length == 4) {
+                                    if (confirmPin == newPin) {
+                                        pinManager.savePin(newPin)
+                                        onSuccess()
+                                    } else {
+                                        errorMessage = "PINs don't match. Try again."
+                                        confirmPin = ""
+                                        isConfirming = false
+                                        newPin = ""
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        when (key) {
+                            "⌫" -> if (newPin.isNotEmpty()) newPin = newPin.dropLast(1)
+                            else -> if (newPin.length < 4) {
+                                newPin += key
+                                if (newPin.length == 4) isConfirming = true
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton  = {},
+        dismissButton  = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", fontFamily = Inter, color = PrimaryBlue)
+            }
+        }
+    )
+}
+
 // ── PIN verification dialog ───────────────────────────────────────────────
 @Composable
 private fun PinVerificationDialog(
@@ -257,7 +435,7 @@ private fun PinVerificationDialog(
                 modifier            = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    "Enter your PIN to change the security question",
+                    "Enter your PIN to verify your identity",
                     fontFamily = Inter,
                     fontSize   = 13.sp,
                     color      = TextDark.copy(alpha = 0.6f),
@@ -275,67 +453,21 @@ private fun PinVerificationDialog(
                 }
 
                 // PIN dots
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier              = Modifier.padding(vertical = 4.dp)
-                ) {
-                    repeat(4) { index ->
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (index < pin.length) PrimaryBlue
-                                    else Color(0xFFD0D0D0)
-                                )
-                        )
-                    }
-                }
+                SettingsPinDots(pin.length)
 
                 // Compact number pad
-                val rows = listOf(
-                    listOf("1", "2", "3"),
-                    listOf("4", "5", "6"),
-                    listOf("7", "8", "9"),
-                    listOf("",  "0", "⌫")
-                )
-                rows.forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        row.forEach { key ->
-                            if (key.isEmpty()) {
-                                Spacer(Modifier.size(50.dp))
-                            } else {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier         = Modifier
-                                        .size(50.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFEFEFEF))
-                                        .clickable {
-                                            errorMessage = ""
-                                            when (key) {
-                                                "⌫" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
-                                                else -> if (pin.length < 4) {
-                                                    pin += key
-                                                    if (pin.length == 4) {
-                                                        if (pin == pinManager.getPin()) {
-                                                            onSuccess()
-                                                        } else {
-                                                            errorMessage = "Incorrect PIN. Try again."
-                                                            pin = ""
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                ) {
-                                    Text(
-                                        key,
-                                        fontFamily = Inter,
-                                        fontSize   = 18.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color      = TextDark
-                                    )
+                DialogNumberPad { key ->
+                    errorMessage = ""
+                    when (key) {
+                        "⌫" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
+                        else -> if (pin.length < 4) {
+                            pin += key
+                            if (pin.length == 4) {
+                                if (pin == pinManager.getPin()) {
+                                    onSuccess()
+                                } else {
+                                    errorMessage = "Incorrect PIN. Try again."
+                                    pin          = ""
                                 }
                             }
                         }
